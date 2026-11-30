@@ -1,0 +1,461 @@
+<!DOCTYPE html>
+<html lang="ru"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1">
+<title>Рядный 4-цилиндровый двигатель — 3D</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#0d1117;color:#dbe3ec;font:14px/1.45 Arial,sans-serif;overflow:hidden}
+#app{display:grid;grid-template-columns:1fr 370px;height:100vh;height:100dvh}
+#view{position:relative;overflow:hidden;min-height:0}
+#view canvas{display:block;touch-action:none}
+#panel{background:#151b23;border-left:1px solid #2a3340;overflow-y:auto;padding:10px 14px}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:.06em;color:#8fa3b8;margin:14px 0 6px}
+h2:first-child{margin-top:2px}
+button,.chip{background:#222c38;color:#dbe3ec;border:1px solid #34414f;border-radius:6px;padding:5px 9px;font-size:13px;cursor:pointer}
+button:hover,.chip:hover{background:#2c3a49}
+button.on{background:#2f6fbd;border-color:#4a8fe0}
+#tools{position:absolute;left:8px;top:8px;display:flex;flex-wrap:wrap;gap:5px;max-width:calc(100% - 16px)}
+#bar{position:absolute;left:8px;right:8px;bottom:8px;display:flex;gap:8px;align-items:center;background:#151b23cc;border:1px solid #2a3340;border-radius:8px;padding:6px 10px;flex-wrap:wrap}
+#bar input[type=range]{accent-color:#4a8fe0}
+#scrub{flex:1;min-width:120px}
+#ang{min-width:150px;font-variant-numeric:tabular-nums;font-size:13px}
+#tip{position:absolute;pointer-events:none;background:#000d;border:1px solid #456;border-radius:5px;padding:3px 8px;font-size:12px;display:none;z-index:5}
+#msg{display:none;position:absolute;inset:40% 10% auto;background:#400;padding:14px;border-radius:8px;text-align:center;z-index:9}
+table{width:100%;border-collapse:collapse;font-size:12.5px}
+td,th{border-bottom:1px solid #263040;padding:4px 3px;text-align:left}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:5px}
+#info b{font-size:15px}
+#info p{margin:5px 0}
+#now{white-space:pre-line;background:#0d1117;border-radius:6px;padding:6px 8px;font-size:12.5px;color:#b9d3ee;margin-top:6px}
+#parts,#layers{display:flex;flex-wrap:wrap;gap:5px}
+#layers label{display:flex;align-items:center;gap:4px;font-size:12.5px;background:#222c38;border-radius:6px;padding:3px 7px;cursor:pointer}
+.small{font-size:12px;color:#8fa3b8}
+@media(max-width:860px){#app{grid-template-columns:1fr;grid-template-rows:62% 38%}#panel{border-left:0;border-top:1px solid #2a3340}#ang{min-width:0}}
+</style>
+<script>window.addEventListener('error',function(){var m=document.getElementById('msg');if(m&&!window.__ok)m.style.display='block'});</script>
+<script type="importmap">{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}</script>
+</head><body>
+<div id="app">
+ <div id="view">
+  <div id="tip"></div>
+  <div id="msg">Не удалось загрузить библиотеку three.js — нужен интернет (CDN jsdelivr).</div>
+  <div id="tools"></div>
+  <div id="bar">
+   <button id="play" title="Пауза / пуск">⏸</button>
+   <button id="stepm" title="Назад на 1 такт (180°)">⏮</button>
+   <button id="stepp" title="Вперёд на 1 такт (180°)">⏭</button>
+   <input id="scrub" type="range" min="0" max="720" step="1" value="0">
+   <span id="ang"></span>
+   <label class="small">Скорость <input id="spd" type="range" min="0" max="100" value="25"></label>
+  </div>
+ </div>
+ <aside id="panel">
+  <h2>Такты по цилиндрам · порядок 1-3-4-2</h2>
+  <div id="tbl"></div>
+  <h2>Выбранная деталь</h2>
+  <div id="info"><p class="small">Нажмите на любую деталь в модели или выберите в списке ниже. Вращение — мышь/палец, масштаб — колесо/щипок, сдвиг — правая кнопка/два пальца.</p></div>
+  <div id="now"></div>
+  <h2>Детали</h2>
+  <div id="parts"></div>
+  <h2>Слои</h2>
+  <div id="layers"></div>
+  <p class="small">Прозрачность корпуса: <input id="shellop" type="range" min="3" max="100" value="22"></p>
+ </aside>
+</div>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+import {mergeGeometries} from 'three/addons/utils/BufferGeometryUtils.js';
+
+const D=Math.PI/180, PI=Math.PI;
+const R=45,L=145,XC=[-135,-45,45,135],PSI=[0,PI,PI,0],OFF=[0,540,180,360];
+const SEAT=229,CAM_Y=349,CAM_Z=17,BASE=12,MAXL=9;
+const IN_O=350,IN_C=580,EX_O=140,EX_C=370;
+const mod=(a,n)=>((a%n)+n)%n;
+const lift=(l,o,c)=>{const t=(l-o)/(c-o);return(t<=0||t>=1)?0:MAXL*Math.pow(Math.sin(PI*t),1.6)};
+const liftIn=l=>lift(l,IN_O,IN_C), liftEx=l=>lift(l,EX_O,EX_C);
+
+// ---------- сцена ----------
+const view=document.getElementById('view');
+const renderer=new THREE.WebGLRenderer({antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.localClippingEnabled=true;
+view.insertBefore(renderer.domElement,view.firstChild);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x0d1117);
+scene.environment=new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(),0.04).texture;
+const camera=new THREE.PerspectiveCamera(40,1,5,6000);
+camera.position.set(520,360,700);
+const controls=new OrbitControls(camera,renderer.domElement);
+controls.target.set(0,130,0);controls.enableDamping=true;controls.autoRotateSpeed=1.2;
+const dl=new THREE.DirectionalLight(0xffffff,1.6);dl.position.set(300,700,500);scene.add(dl);
+scene.add(new THREE.HemisphereLight(0xaac8ff,0x202830,0.5));
+const grid=new THREE.GridHelper(1400,28,0x2a3a4c,0x1a2430);grid.position.y=-140;scene.add(grid);
+const root=new THREE.Group();scene.add(root);
+function resize(){const w=view.clientWidth,h=view.clientHeight;renderer.setSize(w,h);camera.aspect=w/h;camera.updateProjectionMatrix()}
+new ResizeObserver(resize).observe(view);resize();
+
+// ---------- материалы и помощники ----------
+const M=(c,m=.8,r=.35)=>new THREE.MeshStandardMaterial({color:c,metalness:m,roughness:r});
+const MAT={cast:M(0x7f8c99,.6,.5),headm:M(0x93a0ad,.6,.45),steel:M(0xaab4be,.9,.3),rod:M(0xc3cad2,.9,.3),
+ piston:M(0xd9dee3,.8,.35),pin:M(0x8a929b,.9,.3),ring:M(0x555d66,.9,.4),valveIn:M(0x9fd3ff,.9,.25),valveEx:M(0xd69b6b,.9,.25),
+ spring:M(0xe5c07b,.8,.3),tappet:M(0xb08d57,.8,.35),camIn:M(0x4f9fe0,.8,.3),camEx:M(0xe0793a,.8,.3),
+ rubber:M(0x1b1b1b,0,.9),ceramic:M(0xf2f2ee,0,.5),metal:M(0xc9ced4,.9,.3),red:M(0xff3b30,0,.5),
+ intake:M(0x5b7fa6,.7,.4),exhaust:M(0x6b5f58,.7,.5),gear:M(0xc7b184,.8,.35),fly:M(0x6e7882,.9,.4)};
+const meshes=[],edges=[],glow=[];
+function add(p,geo,mk,type,cyl=-1,o={}){
+ const m=new THREE.Mesh(geo,MAT[mk].clone());
+ if(o.dbl||o.shell||o.cut)m.material.side=THREE.DoubleSide;
+ if(o.shell){m.material.transparent=true;m.material.depthWrite=false}
+ m.userData={type,cyl,shell:!!o.shell,cut:!!(o.shell||o.cut),layer:o.layer||'misc',hl:0,glow:o.glow||null};
+ p.add(m);meshes.push(m);if(o.glow)glow.push(m);
+ if(o.edge){const l=new THREE.LineSegments(new THREE.EdgesGeometry(geo,25),new THREE.LineBasicMaterial({color:0x9fb6c8,transparent:true,opacity:.4}));l.userData={layer:o.layer,cut:true};p.add(l);edges.push(l)}
+ return m}
+const toX=new THREE.Matrix4().set(0,0,1,0, 1,0,0,0, 0,1,0,0, 0,0,0,1);
+function extrudeX(sh,len,x0=0){const g=new THREE.ExtrudeGeometry(sh,{depth:len,bevelEnabled:false,curveSegments:40});g.translate(0,0,-len/2);g.applyMatrix4(toX);g.translate(x0,0,0);return g}
+function extrudeY(sh,h,y0){const g=new THREE.ExtrudeGeometry(sh,{depth:h,bevelEnabled:false,curveSegments:40});g.rotateX(-PI/2);g.translate(0,y0,0);return g}
+function cylX(r,len,x0=0,seg=40){const g=new THREE.CylinderGeometry(r,r,len,seg);g.rotateZ(PI/2);g.translate(x0,0,0);return g}
+function rectP(p,x0,x1,y0,y1){p.moveTo(x0,y0);p.lineTo(x1,y0);p.lineTo(x1,y1);p.lineTo(x0,y1);p.closePath();return p}
+function tubeShape(ox,oz,ix,iz){const s=rectP(new THREE.Shape(),-ox,ox,-oz,oz);s.holes.push(rectP(new THREE.Path(),-ix,ix,-iz,iz));return s}
+function ringShape(ro,ri,cx,cy){const s=new THREE.Shape();s.absarc(cx,cy,ro,0,2*PI,false);const h=new THREE.Path();h.absarc(cx,cy,ri,0,2*PI,true);s.holes.push(h);return s}
+function circPts(cx,cy,r,n=48){return Array.from({length:n},(_,i)=>new THREE.Vector2(cx+r*Math.cos(i/n*2*PI),cy+r*Math.sin(i/n*2*PI)))}
+function hull(pts){pts=pts.slice().sort((a,b)=>a.x-b.x||a.y-b.y);const cr=(o,a,b)=>(a.x-o.x)*(b.y-o.y)-(a.y-o.y)*(b.x-o.x);
+ const lo=[];for(const p of pts){while(lo.length>=2&&cr(lo[lo.length-2],lo[lo.length-1],p)<=0)lo.pop();lo.push(p)}
+ const up=[];for(let i=pts.length-1;i>=0;i--){const p=pts[i];while(up.length>=2&&cr(up[up.length-2],up[up.length-1],p)<=0)up.pop();up.push(p)}
+ up.pop();lo.pop();return lo.concat(up)}
+
+// ---------- корпус ----------
+{ // верхняя часть блока с 4 цилиндрами
+ const s=rectP(new THREE.Shape(),-204,204,-64,64);
+ XC.forEach(c=>{const h=new THREE.Path();h.absarc(c,0,40,0,2*PI,true);s.holes.push(h)});
+ add(root,extrudeY(s,155,70),'cast','block',-1,{layer:'block',shell:true,edge:true});
+ // картер
+ add(root,extrudeY(tubeShape(204,95,190,85),155,-85),'cast','block',-1,{layer:'block',shell:true,edge:true});
+ // опорные перегородки коренных подшипников
+ [-90,0,90].forEach(x=>{const b=rectP(new THREE.Shape(),-85,70,-85,85);const h=new THREE.Path();h.absarc(0,0,27,0,2*PI,true);b.holes.push(h);
+  add(root,extrudeX(b,14,x),'cast','block',-1,{layer:'block',shell:true})});
+}
+{ const g=new THREE.BoxGeometry(408,50,190);g.translate(0,-110,0);
+ add(root,g,'cast','sump',-1,{layer:'sump',shell:true,edge:true});
+ add(root,(()=>{const c=new THREE.CylinderGeometry(8,8,10,6);c.translate(0,-138,0);return c})(),'metal','sump',-1,{layer:'sump'}) }
+{ // ГБЦ: плита с камерами + стенки
+ add(root,extrudeY(rectP(new THREE.Shape(),-204,204,-64,64),11,225),'headm','head',-1,{layer:'head',shell:true,edge:true});
+ add(root,extrudeY(tubeShape(204,64,198,58),79,236),'headm','head',-1,{layer:'head',shell:true,edge:true});
+ // крышка клапанов
+ add(root,extrudeY(tubeShape(204,64,198,58),57,315),'cast','cover',-1,{layer:'cover',shell:true,edge:true});
+ const t=new THREE.BoxGeometry(408,6,128);t.translate(0,375,0);
+ add(root,t,'cast','cover',-1,{layer:'cover',shell:true,edge:true});
+}
+
+// ---------- коленвал ----------
+const crankG=new THREE.Group();root.add(crankG);
+{
+ const A=(g,mk='steel',type='crank',layer='crank')=>add(crankG,g,mk,type,-1,{layer});
+ [-180,-90,0,90,180].forEach(x=>A(cylX(26,40,x)));
+ A(cylX(22,20,-205));A(cylX(20,50,-224));      // носок
+ A(cylX(22,20,205));A(cylX(45,12,210));        // хвостовик и фланец
+ XC.forEach((c,i)=>{
+  const psi=PSI[i],py=R*Math.cos(psi),pz=R*Math.sin(psi);
+  const pin=cylX(22,26,c);pin.translate(0,py,pz);A(pin);
+  [-1,1].forEach(sd=>{
+   const x=c+sd*19;
+   const web=new THREE.Shape(hull(circPts(0,0,32).concat(circPts(py,pz,25))));
+   A(extrudeX(web,12,x));
+   const cw=new THREE.Shape();cw.moveTo(0,0);
+   for(let a=-62;a<=62;a+=4){const an=psi+PI+a*D;cw.lineTo(66*Math.cos(an),66*Math.sin(an))}
+   cw.closePath();A(extrudeX(cw,12,x));
+  });
+ });
+ // шкив коленвала с меткой
+ add(crankG,cylX(22,14,-232),'gear','pulleyCrank',-1,{layer:'timing'});
+ const mk=new THREE.BoxGeometry(14.2,4,4);mk.translate(-232,22,0);add(crankG,mk,'red','pulleyCrank',-1,{layer:'timing'});
+ // маховик
+ const F=(g,mk='fly')=>add(crankG,g,mk,'flywheel',-1,{layer:'flywheel'});
+ F(cylX(32,12,222));F(cylX(88,22,239));F(cylX(95,14,239),'steel');
+ const fm=new THREE.BoxGeometry(24.2,5,5);fm.translate(239,95,0);F(fm,'red');
+}
+// ремень ГРМ (вокруг шкива коленвала и шкива впускного распредвала)
+{
+ const out=hull(circPts(0,0,24.5).concat(circPts(CAM_Y,-CAM_Z,46.5)));
+ const inn=hull(circPts(0,0,22).concat(circPts(CAM_Y,-CAM_Z,44)));
+ const s=new THREE.Shape(out);s.holes.push(new THREE.Path(inn));
+ add(root,extrudeX(s,12,-232),'rubber','belt',-1,{layer:'timing'});
+}
+
+// ---------- шатуны, поршни, газ, свечи ----------
+const rods=[],pistons=[],gas=[],flash=[],extras=[];
+XC.forEach((c,i)=>{
+ const rg=new THREE.Group();root.add(rg);rods.push(rg);
+ const A=(g,mk,type)=>add(rg,g,mk,type,i,{layer:'crank'});
+ A(extrudeX(ringShape(29,22.4,0,0),24,0),'rod','rod');
+ A(extrudeX(ringShape(15,10.6,L,0),22,0),'rod','rod');
+ [-1,1].forEach(s=>{const f=new THREE.BoxGeometry(14,103,3.5);f.translate(0,79.5,s*8);A(f,'rod','rod')});
+ const w=new THREE.BoxGeometry(4,103,16);w.translate(0,79.5,0);A(w,'rod','rod');
+ const pg=new THREE.Group();root.add(pg);pistons.push(pg);
+ const P=(g,mk,type)=>add(pg,g,mk,type,i,{layer:'crank',dbl:true});
+ P(new THREE.LatheGeometry([[0,30],[39.5,30],[39.5,-25],[35.5,-25],[35.5,24],[0,24]].map(p=>new THREE.Vector2(p[0],p[1])),48),'piston','piston');
+ [22,15,9].forEach(y=>{const t=new THREE.TorusGeometry(39.6,1.2,8,48);t.rotateX(PI/2);t.translate(0,y,0);P(t,'ring','ring')});
+ P(cylX(10.5,62,0),'pin','pin');
+ [-20,20].forEach(x=>P(cylX(15,12,x),'piston','piston'));
+ // рабочая смесь / газы над поршнем
+ const gm=new THREE.Mesh(new THREE.CylinderGeometry(39.4,39.4,1,40),new THREE.MeshBasicMaterial({color:0xffffff,transparent:true,opacity:.3,depthWrite:false}));
+ gm.userData={layer:'gas'};gm.position.x=c;gm.renderOrder=3;root.add(gm);gas.push(gm);extras.push(gm);
+ // свеча зажигания + катушка
+ const sg=new THREE.Group();sg.position.set(c,SEAT,0);root.add(sg);
+ const SP=(g,mk)=>add(sg,g,mk,'spark',i,{layer:'spark'});
+ SP(new THREE.CylinderGeometry(7,7,16,16).translate(0,6,0),'metal');
+ SP(new THREE.CylinderGeometry(9,9,10,6).translate(0,19,0),'metal');
+ SP(new THREE.CylinderGeometry(5.5,5.5,56,16).translate(0,52,0),'ceramic');
+ SP(new THREE.CylinderGeometry(2,2,12,10).translate(0,86,0),'metal');
+ SP(new THREE.CylinderGeometry(9,9,36,20).translate(0,88,0),'rubber');
+ const fl=new THREE.Mesh(new THREE.SphereGeometry(6,16,12),new THREE.MeshBasicMaterial({color:0xfff4b0,transparent:true,opacity:.95,blending:THREE.AdditiveBlending,depthWrite:false}));
+ fl.position.set(c,SEAT-3,0);fl.userData={layer:'spark'};fl.visible=false;fl.renderOrder=4;root.add(fl);flash.push(fl);extras.push(fl);
+});
+
+// ---------- клапаны, пружины ----------
+class Helix extends THREE.Curve{constructor(r,h,t){super();this.r=r;this.h=h;this.t=t}
+ getPoint(u,target=new THREE.Vector3()){const a=u*this.t*2*PI;return target.set(this.r*Math.cos(a),u*this.h,this.r*Math.sin(a))}}
+const V=XC.map(()=>({vin:[],vex:[]}));
+function buildValve(c,x,z,isIn){
+ const rv=isIn?14:12,type=isIn?'valveIn':'valveEx',g=new THREE.Group();g.position.set(x,SEAT,z);root.add(g);
+ const pts=[[0,-2.5],[rv*.82,-2.5],[rv,-.6],[rv,.6],[rv*.5,2.6],[3.6,9],[3.6,105]].map(p=>new THREE.Vector2(p[0],p[1]));
+ const o={layer:'valvetrain',dbl:true};
+ add(g,new THREE.LatheGeometry(pts,28),type,type,c,o);
+ add(g,new THREE.CylinderGeometry(11,11,3,24).translate(0,85,0),'spring','spring',c,o);
+ add(g,new THREE.CylinderGeometry(13,13,28,24,1,true).translate(0,94,0),'tappet','tappet',c,o);
+ add(g,new THREE.CylinderGeometry(13,13,3,24).translate(0,106.5,0),'tappet','tappet',c,o);
+ const sp=add(root,new THREE.TubeGeometry(new Helix(10,59,9),160,1,5,false),'spring','spring',c,o);
+ sp.position.set(x,255,z);
+ return {g,sp};
+}
+XC.forEach((c,i)=>{[-15,15].forEach(dx=>{V[i].vin.push(buildValve(i,c+dx,-CAM_Z,true));V[i].vex.push(buildValve(i,c+dx,CAM_Z,false))})});
+
+// ---------- распредвалы (профиль кулачка считается из фаз газораспределения) ----------
+function camShape(c,isIn){
+ const pts=[];
+ for(let k=0;k<360;k+=2){
+  const r=isIn?BASE+liftIn(mod(2*(180-k)-OFF[c],720)):BASE+liftEx(mod(2*(k-180)-OFF[c],720));
+  pts.push(new THREE.Vector2(r*Math.cos(k*D),r*Math.sin(k*D)));
+ }
+ return new THREE.Shape(pts);
+}
+function buildCam(isIn){
+ const g=new THREE.Group();g.position.set(0,CAM_Y,isIn?-CAM_Z:CAM_Z);root.add(g);
+ const type=isIn?'camIn':'camEx',o={layer:'valvetrain'};
+ const x0=isIn?-245:-219,len=200-x0;
+ add(g,cylX(8,len,x0+len/2),type,type,-1,o);
+ [-180,-90,0,90,180].forEach(x=>add(g,cylX(11.5,12,x),type,type,-1,o));
+ XC.forEach((c,i)=>{const sh=camShape(i,isIn);[-15,15].forEach(dx=>add(g,extrudeX(sh,9,c+dx),type,type,i,o))});
+ // шестерня синхронизации (17 зубьев), шестерни двух валов сцеплены и вращаются в разные стороны
+ const dl=2*PI/17,teeth=[];
+ for(let k=0;k<17;k++){const t=new THREE.BoxGeometry(10,5,4.2);t.translate(0,17.5,0);t.rotateX(isIn?(PI/2+k*dl):(1.5*PI+dl/2+k*dl));t.translate(-212,0,0);teeth.push(t)}
+ teeth.push(cylX(15,10,-212));
+ add(g,mergeGeometries(teeth),'gear','gear',-1,{layer:'timing'});
+ if(isIn){ // зубчатый шкив ремня: диаметр вдвое больше шкива коленвала
+  add(g,cylX(44,14,-232),'gear','pulleyCam',-1,{layer:'timing'});
+  const mk=new THREE.BoxGeometry(14.2,4,4);mk.translate(-232,44,0);add(g,mk,'red','pulleyCam',-1,{layer:'timing'});
+ }
+ return g;
+}
+const camIn=buildCam(true),camEx=buildCam(false);
+
+// ---------- коллекторы ----------
+{
+ const V3=a=>new THREE.Vector3(a[0],a[1],a[2]);
+ XC.forEach((c,i)=>{
+  const ci=new THREE.CatmullRomCurve3([[c,272,-60],[c,272,-95],[c,266,-125],[c,262,-138]].map(V3));
+  add(root,new THREE.TubeGeometry(ci,30,13,16),'intake','intake',i,{layer:'manifolds',cut:true,glow:'in'});
+  const f1=new THREE.BoxGeometry(60,44,6);f1.translate(c,272,-67);add(root,f1,'intake','intake',i,{layer:'manifolds',cut:true,glow:'in'});
+  const ce=new THREE.CatmullRomCurve3([[c,272,60],[c,272,100],[c*.5,262,150],[0,244,200]].map(V3));
+  add(root,new THREE.TubeGeometry(ce,36,12,16),'exhaust','exhaust',i,{layer:'manifolds',cut:true,glow:'ex'});
+  const f2=new THREE.BoxGeometry(60,44,6);f2.translate(c,272,67);add(root,f2,'exhaust','exhaust',i,{layer:'manifolds',cut:true,glow:'ex'});
+ });
+ const O={layer:'manifolds',cut:true};
+ add(root,cylX(26,340,0).translate(0,262,-150),'intake','intake',-1,O);
+ add(root,cylX(24,40,192).translate(0,262,-150),'intake','intake',-1,O);
+ add(root,cylX(20,40,232).translate(0,262,-150),'intake','intake',-1,O);
+ add(root,new THREE.SphereGeometry(22,24,16).translate(0,244,200),'exhaust','exhaust',-1,O);
+ add(root,new THREE.CylinderGeometry(22,22,130,24).rotateX(PI/2).translate(0,244,265),'exhaust','exhaust',-1,O);
+}
+// номера цилиндров
+function label(t,x,y,z){const cv=document.createElement('canvas');cv.width=cv.height=128;const q=cv.getContext('2d');
+ q.fillStyle='#000a';q.beginPath();q.arc(64,64,56,0,7);q.fill();q.fillStyle='#fff';q.font='bold 80px Arial';q.textAlign='center';q.textBaseline='middle';q.fillText(t,64,70);
+ const s=new THREE.Sprite(new THREE.SpriteMaterial({map:new THREE.CanvasTexture(cv),depthTest:false}));s.scale.set(34,34,1);s.position.set(x,y,z);s.renderOrder=10;root.add(s)}
+XC.forEach((c,i)=>label(String(i+1),c,425,0));
+
+// ---------- данные и описания ----------
+const ST=[{n:'Рабочий ход',c:'#ff8a1f'},{n:'Выпуск',c:'#9aa0a8'},{n:'Впуск',c:'#7fc8ff'},{n:'Сжатие',c:'#b08cf0'}];
+const INFO={
+block:['Блок цилиндров и картер','Силовой корпус. Вверху — 4 цилиндра диаметром 80 мм, внизу — картер с опорами пяти коренных подшипников.','Воспринимает давление газов и силы инерции, направляет поршни, удерживает коленвал. Через каналы идут охлаждающая жидкость и масло.'],
+sump:['Масляный поддон','Нижняя крышка картера.','Хранит моторное масло; из него масляный насос подаёт масло к подшипникам и стенкам цилиндров.'],
+head:['Головка блока (ГБЦ)','Камеры сгорания, каналы, седла клапанов, гнёзда свечей. 4 клапана на цилиндр (16 всего): 2 впускных и 2 выпускных.','Закрывает цилиндры сверху и через клапаны управляет впуском смеси и выпуском газов.'],
+cover:['Крышка клапанов','Закрывает распредвалы и клапанный механизм.','Защищает ГРМ от грязи и удерживает масло в головке.'],
+intake:['Впускной коллектор','Ресивер с дроссельным патрубком и 4 трубками к цилиндрам (слева в модели — сторона впуска).','Подаёт воздух к цилиндрам. Трубка подсвечивается голубым, когда у цилиндра открыты впускные клапаны.'],
+exhaust:['Выпускной коллектор','4 трубки, собранные в общий приёмник (сторона выпуска).','Отводит отработавшие газы. Подсвечивается оранжевым, когда открыты выпускные клапаны цилиндра.'],
+crank:['Коленчатый вал','5 коренных шеек, 4 шатунные шейки и противовесы. Шейки цилиндров 1 и 4 смотрят вверх, 2 и 3 — вниз (плоский вал). Это даёт порядок работы 1-3-4-2 и каждые 180° — один рабочий ход.','Превращает возвратно-поступательное движение поршней во вращение. 720° (2 оборота) — полный цикл.'],
+rod:['Шатун','Двутавровый стержень с большой головкой на шатунной шейке и малой — на поршневом пальце.','Передаёт усилие от поршня на коленвал, при этом качается в плоскости вращения.'],
+piston:['Поршень','Лёгкий алюминиевый стакан с днищем, юбкой и бобышками под палец.','Воспринимает давление газов, сжимает смесь и выталкивает выхлоп. Ход поршня — 90 мм.'],
+ring:['Поршневые кольца','Два компрессионных и маслосъёмное (на модели — три кольца).','Уплотняют зазор между поршнем и цилиндром, снимают лишнее масло, отводят тепло.'],
+pin:['Поршневой палец','Полая стальная ось, соединяющая поршень с шатуном.','Шарнир между поршнем и шатуном.'],
+valveIn:['Впускные клапаны','Два на цилиндр, тарелка 28 мм. Открываются вниз, в камеру сгорания.','Открыты примерно с 10° до ВМТ до 40° после НМТ такта впуска (≈230° поворота коленвала).'],
+valveEx:['Выпускные клапаны','Два на цилиндр, тарелка 24 мм.','Открыты примерно за 40° до НМТ рабочего хода и до 10° после ВМТ. В конце выпуска и начале впуска оба клапана чуть приоткрыты — «перекрытие клапанов».'],
+spring:['Пружины клапанов','Винтовые пружины с тарелками.','Возвращают клапан в седло и прижимают толкатель к кулачку. Видно, как они сжимаются при открытии.'],
+tappet:['Толкатели (стаканчики)','Чашки между кулачком и стержнем клапана.','Передают усилие кулачка на клапан, воспринимая боковую нагрузку.'],
+camIn:['Впускной распредвал','Вал с кулачками (по два на цилиндр). Вращается вдвое медленнее коленвала. Форма кулачков рассчитана из фаз впуска.','Кулачок давит на толкатель и открывает впускные клапаны в нужный момент.'],
+camEx:['Выпускной распредвал','Такой же вал для выпускных клапанов; приводится шестернёй от впускного и вращается в обратную сторону.','Открывает выпускные клапаны в конце рабочего хода.'],
+gear:['Шестерни распредвалов','Две сцепленные шестерни по 17 зубьев.','Передают вращение от впускного вала на выпускной и сохраняют их взаимную синхронизацию.'],
+belt:['Ремень ГРМ','Зубчатый ремень вокруг шкива коленвала и шкива впускного распредвала.','Синхронизирует распредвалы с коленвалом, чтобы клапаны открывались в нужные моменты.'],
+pulleyCrank:['Шкив коленвала','Малый зубчатый шкив с красной меткой.','Ведущий шкив ремня ГРМ. Делает 2 оборота за цикл.'],
+pulleyCam:['Шкив распредвала','Вдвое больше шкива коленвала, также с меткой.','Передаточное число 2:1: распредвал вращается вдвое медленнее — клапан открывается один раз за 2 оборота.'],
+flywheel:['Маховик','Массивный диск с зубчатым венцом (для стартера) и меткой ВМТ.','Накапливает энергию рабочих ходов и сглаживает неравномерность вращения.'],
+spark:['Свеча зажигания и катушка','Свеча в центре камеры сгорания, сверху — резиновый наконечник катушки.','В конце такта сжатия (примерно за 15° до ВМТ) даёт искру и поджигает смесь.']
+};
+const ORDER=Object.keys(INFO);
+const LAYERS=[['block','Блок'],['sump','Поддон'],['head','ГБЦ'],['cover','Крышка ГБЦ'],['manifolds','Коллекторы'],['crank','Коленвал, шатуны, поршни'],['valvetrain','Клапаны и кулачки'],['timing','Привод ГРМ'],['flywheel','Маховик'],['spark','Свечи'],['gas','Газ в цилиндрах']];
+
+// ---------- кинематика ----------
+const S=XC.map(()=>({}));
+let theta=0;
+function update(th){
+ const tr=th*D,a=tr/2;
+ crankG.rotation.x=tr;camIn.rotation.x=a;camEx.rotation.x=-a;
+ XC.forEach((c,i)=>{
+  const phi=tr+PSI[i],s=Math.sin(phi),co=Math.cos(phi),py=R*co,pz=R*s,pistY=py+Math.sqrt(L*L-R*R*s*s);
+  rods[i].position.set(c,py,pz);rods[i].rotation.x=Math.atan2(-pz,pistY-py);
+  pistons[i].position.set(c,pistY,0);
+  const local=mod(th-OFF[i],720),st=Math.floor(local/180),li=liftIn(local),le=liftEx(local);
+  const lc=local%360,sp=(local>=705||local<8);
+  Object.assign(S[i],{local,st,li,le,spark:sp,up:(st===1||st===3),travel:190-pistY,incl:Math.atan2(-pz,pistY-py)/D,pos:(lc<6||lc>354)?'ВМТ':(Math.abs(lc-180)<6?'НМТ':'')});
+  V[i].vin.forEach(v=>{v.g.position.y=SEAT-li;v.sp.scale.y=(SEAT-li+85-255)/59});
+  V[i].vex.forEach(v=>{v.g.position.y=SEAT-le;v.sp.scale.y=(SEAT-le+85-255)/59});
+  const crown=pistY+30,h=SEAT-crown,gm=gas[i];
+  gm.scale.y=h;gm.position.y=crown+h/2;
+  const m=gm.material;
+  if(st===0){const t=local/180;m.color.setRGB(1,.85-.6*t,.3-.25*t);m.opacity=.75-.4*t}
+  else if(st===1){m.color.setRGB(.5,.5,.55);m.opacity=.32-.12*((local-180)/180)}
+  else if(st===2){m.color.setRGB(.45,.75,1);m.opacity=.3}
+  else{const t=(local-540)/180;m.color.setRGB(.55+.3*t,.45,.95-.25*t);m.opacity=.25+.3*t}
+  flash[i].visible=sp&&layerVis.spark;
+ });
+ glow.forEach(m=>{if(m.userData.hl)return;const s=S[m.userData.cyl],k=(m.userData.glow==='in'?s.li:s.le)/MAXL;
+  m.material.emissive.setHex(m.userData.glow==='in'?0x1f8fff:0xff6a1a);m.material.emissiveIntensity=k*.9});
+}
+
+// ---------- видимость, выделение ----------
+const state={sel:null,hover:null,isolate:false,cut:false,shellOp:.22,playing:true};
+const layerVis={};LAYERS.forEach(l=>layerVis[l[0]]=true);
+const match=(u,s)=>s&&u.type===s.type&&(s.cyl<0||u.cyl<0||u.cyl===s.cyl);
+function applyVisual(){
+ for(const m of meshes){
+  const u=m.userData,isSel=match(u,state.sel),isHov=!isSel&&match(u,state.hover);
+  let op=u.shell?state.shellOp:1;
+  if(state.isolate&&state.sel&&!isSel)op=Math.min(op,.07);
+  const mt=m.material,tr=op<1;
+  if(mt.transparent!==tr||mt.depthWrite!==(op>=.6)&&!u.shell){mt.transparent=tr;if(!u.shell)mt.depthWrite=op>=.6;mt.needsUpdate=true}
+  mt.opacity=op;
+  u.hl=isSel?2:(isHov?1:0);
+  if(isSel){mt.emissive.setHex(0x2f7bff);mt.emissiveIntensity=.6}
+  else if(isHov){mt.emissive.setHex(0x2f7bff);mt.emissiveIntensity=.3}
+  else if(!u.glow){mt.emissive.setHex(0);mt.emissiveIntensity=0}
+ }
+}
+function setLayer(n,v){layerVis[n]=v;[...meshes,...edges,...extras].forEach(o=>{if(o.userData.layer===n)o.visible=v})}
+const plane=new THREE.Plane(new THREE.Vector3(0,0,-1),0);
+function setCut(on){state.cut=on;[...meshes,...edges].forEach(o=>{if(!o.userData.cut)return;const mt=o.material;mt.clippingPlanes=on?[plane]:null;mt.needsUpdate=true})}
+
+// ---------- интерфейс ----------
+const $=id=>document.getElementById(id);
+function nowText(sel){
+ const T=sel.type,cs=sel.cyl>=0?[sel.cyl]:[0,1,2,3],th=Math.round(theta),cam=Math.round(theta/2);
+ const per=f=>cs.map(c=>'Цил. '+(c+1)+': '+f(S[c])).join('\n');
+ const op=x=>x>.05?'открыты, ход '+x.toFixed(1)+' мм':'закрыты';
+ switch(T){
+  case'piston':case'ring':case'pin':return per(s=>ST[s.st].n+', '+(s.up?'вверх':'вниз')+', от ВМТ '+s.travel.toFixed(0)+' мм'+(s.pos?' ('+s.pos+')':''));
+  case'rod':return per(s=>'наклон '+s.incl.toFixed(1)+'°');
+  case'valveIn':return per(s=>op(s.li));
+  case'valveEx':return per(s=>op(s.le));
+  case'spring':case'tappet':return per(s=>'впуск: '+op(s.li)+'; выпуск: '+op(s.le));
+  case'spark':return per(s=>s.spark?'ИСКРА — поджиг смеси':'ждёт ('+ST[s.st].n+')');
+  case'camIn':return'Распредвал: '+cam+'° (вдвое медленнее коленвала)\n'+per(s=>'впуск '+op(s.li));
+  case'camEx':return'Распредвал: '+cam+'° (вращается навстречу впускному)\n'+per(s=>'выпуск '+op(s.le));
+  case'crank':case'flywheel':case'pulleyCrank':return'Коленвал: '+th+'° из 720°';
+  case'gear':case'belt':case'pulleyCam':return'Коленвал '+th+'°, распредвалы '+cam+'° (передача 2:1)';
+  case'intake':return per(s=>s.li>.05?'впускные клапаны открыты — воздух идёт в цилиндр':'клапаны закрыты');
+  case'exhaust':return per(s=>s.le>.05?'выпускные клапаны открыты — газы выходят':'клапаны закрыты');
+  default:return per(s=>ST[s.st].n);
+ }
+}
+function renderInfo(){
+ const s=state.sel;
+ if(!s){$('info').innerHTML='<p class="small">Нажмите на любую деталь в модели или выберите в списке ниже.</p>';$('now').textContent='';return}
+ const i=INFO[s.type];
+ $('info').innerHTML='<b>'+i[0]+(s.cyl>=0?' · цилиндр '+(s.cyl+1):'')+'</b><p>'+i[1]+'</p><p><i>Роль:</i> '+i[2]+'</p>';
+}
+function select(sel){state.sel=sel;renderInfo();applyVisual()}
+let lastTbl='';
+function renderTable(){
+ let h='<table><tr><th>Цил.</th><th>Такт</th><th>Клапаны</th><th>Поршень</th></tr>';
+ S.forEach((s,i)=>{h+='<tr><td>'+(i+1)+'</td><td><span class="dot" style="background:'+ST[s.st].c+'"></span>'+ST[s.st].n+(s.spark?' ⚡':'')+'</td><td>'+(s.li>.05?'впуск ▼':(s.le>.05?'выпуск ▼':'закрыты'))+'</td><td>'+(s.up?'↑':'↓')+(s.pos?' '+s.pos:'')+'</td></tr>'});
+ h+='</table>';if(h!==lastTbl){$('tbl').innerHTML=h;lastTbl=h}
+}
+ORDER.forEach(t=>{const b=document.createElement('button');b.textContent=INFO[t][0];b.onclick=()=>select({type:t,cyl:-1});$('parts').appendChild(b)});
+LAYERS.forEach(([k,n])=>{const l=document.createElement('label'),c=document.createElement('input');c.type='checkbox';c.checked=true;c.onchange=()=>setLayer(k,c.checked);l.appendChild(c);l.append(n);$('layers').appendChild(l)});
+$('shellop').oninput=e=>{state.shellOp=e.target.value/100;applyVisual()};
+// панель инструментов
+function tool(txt,fn,toggle){const b=document.createElement('button');b.textContent=txt;b.onclick=()=>{if(toggle)b.classList.toggle('on');fn(b)};$('tools').appendChild(b);return b}
+function setView(p,t){camera.position.set(...p);controls.target.set(...t);controls.update()}
+tool('Общий вид',()=>setView([520,360,700],[0,130,0]));
+tool('Сбоку',()=>setView([0,150,950],[0,150,0]));
+tool('Спереди',()=>setView([950,150,.1],[0,150,0]));
+tool('Сверху',()=>setView([0,1100,1],[0,150,0]));
+tool('Разрез',b=>setCut(b.classList.contains('on')),true);
+tool('Изолировать',b=>{state.isolate=b.classList.contains('on');applyVisual()},true);
+tool('Автовращение',b=>{controls.autoRotate=b.classList.contains('on')},true);
+tool('Сбросить выбор',()=>select(null));
+// управление временем
+const playB=$('play');
+playB.onclick=()=>{state.playing=!state.playing;playB.textContent=state.playing?'⏸':'▶'};
+function pause(){state.playing=false;playB.textContent='▶'}
+$('scrub').oninput=e=>{pause();theta=+e.target.value};
+$('stepp').onclick=()=>{pause();theta=mod(Math.floor(theta/180)*180+180,720)};
+$('stepm').onclick=()=>{pause();theta=mod(Math.ceil(theta/180)*180-180,720)};
+// выбор и подсказки мышью
+const rc=new THREE.Raycaster(),ndc=new THREE.Vector2(),tip=$('tip');
+function pick(ev){
+ const r=renderer.domElement.getBoundingClientRect();
+ ndc.set((ev.clientX-r.left)/r.width*2-1,-((ev.clientY-r.top)/r.height)*2+1);
+ rc.setFromCamera(ndc,camera);
+ const cand=meshes.filter(m=>m.visible&&!(state.isolate&&state.sel&&!match(m.userData,state.sel)));
+ const hits=rc.intersectObjects(cand,false).filter(h=>!(state.cut&&h.object.userData.cut&&h.point.z>.5));
+ const solid=hits.find(h=>!h.object.userData.shell);
+ return (solid||hits[0])?.object.userData||null;
+}
+let down=null;
+const cv=renderer.domElement;
+cv.addEventListener('pointerdown',e=>{down=[e.clientX,e.clientY]});
+cv.addEventListener('pointerup',e=>{
+ if(down&&Math.hypot(e.clientX-down[0],e.clientY-down[1])<5){const u=pick(e);select(u?{type:u.type,cyl:u.cyl}:null)}down=null});
+cv.addEventListener('pointermove',e=>{
+ if(e.buttons)return;
+ const u=pick(e),h=u?{type:u.type,cyl:u.cyl}:null;
+ if((h&&h.type)!==(state.hover&&state.hover.type)||(h&&h.cyl)!==(state.hover&&state.hover.cyl)){state.hover=h;applyVisual()}
+ if(u){const r=view.getBoundingClientRect();tip.style.display='block';tip.style.left=(e.clientX-r.left+14)+'px';tip.style.top=(e.clientY-r.top+14)+'px';
+  tip.textContent=INFO[u.type][0]+(u.cyl>=0?' · цил. '+(u.cyl+1):'')}else tip.style.display='none'});
+cv.addEventListener('pointerleave',()=>{tip.style.display='none';state.hover=null;applyVisual()});
+
+// ---------- цикл ----------
+let last=performance.now(),lastNow='';
+function frame(t){
+ const dt=Math.min(.05,(t-last)/1000);last=t;
+ if(state.playing)theta=mod(theta+(5+$('spd').value/100*355)*dt,720);
+ update(theta);
+ $('scrub').value=theta;
+ $('ang').textContent='Коленвал '+Math.round(theta)+'° / 720° · распредвал '+Math.round(theta/2)+'°';
+ renderTable();
+ if(state.sel){const s=nowText(state.sel);if(s!==lastNow){$('now').textContent=s;lastNow=s}}
+ controls.update();renderer.render(scene,camera);window.__ok=true;
+ requestAnimationFrame(frame);
+}
+applyVisual();update(0);requestAnimationFrame(frame);
+</script>
+</body></html>
