@@ -401,21 +401,24 @@ CHs(cyZ(58,1740,XR,WY,0),'chassis','rearaxle');
 [-600,600].forEach(z=>{for(let k=0;k<5;k++){CHs(bx(1300-k*180,16,80,XF,-60-k*18,z),'spr','spring');CHs(bx(1500-k*190,16,90,XR,-60-k*18,z),'spr','spring')}});
 CHs(cyX2(190,800,1100,-90,-560,36),'paint','tank');                                 // топливный бак
 
-// --- колёса: шина, диск, ступица, тормозной барабан; передние поворотные ---
+// --- колёса: шина с протектором, диск, ступица, тормозной барабан; передние поворотные ---
 const wheelsAll=[],steer=[];
 const tireGeo=()=>new THREE.LatheGeometry([[254,-130],[440,-130],[486,-104],[500,-60],[500,60],[486,104],[440,130],[254,130]].map(p=>new THREE.Vector2(p[0],p[1])),56).rotateX(PI/2);
+const treadG=(()=>{const gs=[];for(let k=0;k<72;k++){const a=k/72*2*PI;[-1,1].forEach(s=>{const g=new THREE.BoxGeometry(26,14,104);g.rotateY(s*.45);g.translate(0,499,s*58);g.rotateZ(a);gs.push(g)})}return mergeGeometries(gs)})();
 function makeWheel(x,z,front){
  const sg=new THREE.Group();sg.position.set(x,WY,z);root.add(sg);
  const wg=new THREE.Group();sg.add(wg);
  const W=(g,mk,t)=>add(wg,g,mk,t,-1,{layer:'wheels',dbl:true});
- W(tireGeo(),'tire','wheel');W(cyZ(256,210,0,0,0,40),'rim','wheel');W(cyZ(140,236,0,0,0,32),'chrome','wheel');
+ W(tireGeo(),'tire','wheel');W(treadG,'tire','wheel');W(cyZ(256,210,0,0,0,40),'rim','wheel');W(cyZ(140,236,0,0,0,32),'chrome','wheel');
+ W(cyZ(70,262,0,0,0,24),'chassis','wheel');
  for(let k=0;k<10;k++){const a=k/10*2*PI;W(cyZ(14,252,150*Math.cos(a),150*Math.sin(a),0,10),'chrome','wheel')}
- for(let k=0;k<8;k++){const a=k/8*2*PI;W(new THREE.BoxGeometry(60,30,14).translate(185,0,0).rotateZ(a).translate(0,0,0),'chassis','wheel')}
+ for(let k=0;k<8;k++){const a=k/8*2*PI;W(new THREE.BoxGeometry(60,30,14).translate(185,0,0).rotateZ(a),'chassis','wheel')}
  add(sg,cyZ(230,70,0,0,z>0?-150:150),'chassis','wheel',-1,{layer:'wheels'});
  wheelsAll.push(wg);if(front)steer.push(sg);return sg;
 }
 [-900,900].forEach(z=>makeWheel(XF,z,true));
 [-740,-1005,740,1005].forEach(z=>makeWheel(XR,z,false));
+
 
 // --- карданный вал и выпускная система ---
 const dsG=new THREE.Group();dsG.position.set(0,15,0);root.add(dsG);
@@ -435,59 +438,96 @@ CHs(cylX(100,900,1250).translate(0,-235,0),'metal','muffler');
 }
 
 // --- дорога ---
-const road=new THREE.Mesh(new THREE.PlaneGeometry(30000,3200).rotateX(-PI/2).translate(2000,GY,0),MAT.asphalt.clone());
+const asphaltTex=(()=>{const c=document.createElement('canvas');c.width=c.height=256;const q=c.getContext('2d');q.fillStyle='#3b3e43';q.fillRect(0,0,256,256);
+ for(let i=0;i<5000;i++){const v=40+Math.random()*50|0;q.fillStyle='rgb('+v+','+v+','+(v+4)+')';q.fillRect(Math.random()*256,Math.random()*256,2,2)}
+ const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;t.repeat.set(40,4);t.colorSpace=THREE.SRGBColorSpace;return t})();
+const grass=new THREE.Mesh(new THREE.PlaneGeometry(90000,90000).rotateX(-PI/2).translate(2000,GY-3,0),new THREE.MeshStandardMaterial({color:0x4d7a3a,roughness:1}));
+grass.userData={layer:'road'};root.add(grass);extras.push(grass);
+const road=new THREE.Mesh(new THREE.PlaneGeometry(30000,3200).rotateX(-PI/2).translate(2000,GY,0),new THREE.MeshStandardMaterial({map:asphaltTex,roughness:.95}));
 road.userData={layer:'road'};root.add(road);extras.push(road);
 const roadG=new THREE.Group();roadG.userData={layer:'road'};root.add(roadG);extras.push(roadG);
 for(let k=-20;k<30;k++)roadG.add(new THREE.Mesh(new THREE.BoxGeometry(380,2,40).translate(k*800,GY+1,0),MAT.line.clone()));
 [-1500,1500].forEach(z=>{const l=new THREE.Mesh(new THREE.BoxGeometry(30000,2,30).translate(2000,GY+1,z),MAT.line.clone());l.userData={layer:'road'};root.add(l);extras.push(l)});
 
 
-// --- кузов: капот (откидывается), радиатор, крылья, кабина, платформа ---
+// --- кузов v2: капот (откидывается), радиатор, крылья-арки, кабина, платформа ---
+function extrudeZ(shape,W,bev=0,seg=4){const d=W-2*bev,g=new THREE.ExtrudeGeometry(shape,{depth:d,bevelEnabled:bev>0,bevelThickness:bev,bevelSize:bev,bevelOffset:-bev,bevelSegments:seg,curveSegments:24});g.translate(0,0,-d/2);return g}
+function archGeo(xc,w,zc){const r1=575,r0=526,s=new THREE.Shape();s.absarc(xc,WY,r1,0,PI,false);s.lineTo(xc-r0,WY);s.absarc(xc,WY,r0,PI,0,true);s.closePath();
+ const g=new THREE.ExtrudeGeometry(s,{depth:w,bevelEnabled:false,curveSegments:40});g.translate(0,0,zc-w/2);return g}
 const hoodG=new THREE.Group();hoodG.position.set(520,640,0);root.add(hoodG);
 {
- const sh=new THREE.Shape(hull([[-380,-600],[-380,600],[-80,600],[0,380],[0,-380],[-80,-600]].map(p=>new THREE.Vector2(p[0],p[1]))));
- BODYs(extrudeX(sh,1080,-540),'body','hood',{parent:hoodG});
- BODYs(bx(20,160,700,-1070,-140,0),'chrome','hood',{parent:hoodG});
+ const hs=new THREE.Shape();hs.moveTo(-560,300);hs.lineTo(-560,540);hs.quadraticCurveTo(-560,634,-462,642);hs.lineTo(520,656);hs.lineTo(520,300);hs.closePath();
+ const hg=extrudeZ(hs,1180,55);hg.translate(-520,-640,0);
+ BODYs(hg,'body','hood',{parent:hoodG});
+ [-1,1].forEach(s=>{for(let k=0;k<7;k++)BODYs(bx(240,7,8,-560,-215+k*26,s*592),'chassis','hood',{parent:hoodG})});
+ BODYs(bx(10,70,300,-1086,-130,0),'chrome','hood',{parent:hoodG});
+ BODYs(bx(10,16,220,-1088,-70,0),'chrome','hood',{parent:hoodG});
 }
-CHs(bx(120,540,760,-500,150,0),'chassis','rad');                                       // радиатор
-for(let k=-7;k<=7;k++)BODYs(bx(14,520,18,-585,150,k*56),'chrome','rad');              // решётка
-BODYs(bx(24,16,900,-575,420,0),'body','rad');BODYs(bx(24,16,900,-575,-120,0),'body','rad');
-BODYs(bx(40,110,2100,-760,-130,0),'chrome','bumper');
+// радиатор, решётка, бампер
+CHs(bx(120,540,760,-500,150,0),'chassis','rad');
+BODYs(bx(26,560,900,-584,150,0),'chrome','rad');
+for(let k=-7;k<=7;k++)BODYs(bx(14,520,20,-600,150,k*56),'chassis','rad');
+BODYs(bx(16,60,140,-612,330,0),'chrome','rad');
+BODYs(bx(60,90,2100,-770,-130,0),'chrome','bumper');
+BODYs(bx(30,40,2100,-745,-190,0),'chassis','bumper');
+[-1,1].forEach(s=>{BODYs(bx(130,50,50,-700,-110,s*520),'chassis','bumper');BODYs(cylX(24,70,-785).translate(0,-200,s*330),'chassis','bumper')});
+// крылья-арки, фары
 [-1,1].forEach(s=>{
- BODYs(cylX(95,60,-590).translate(0,310,s*680),'chrome','light');BODYs(cylX(80,10,-622).translate(0,310,s*680),'lamp','light');
- BODYs(bx(900,40,520,130,590,s*810),'body','wing');BODYs(bx(80,300,520,-300,430,s*810),'body','wing');BODYs(bx(80,300,520,560,430,s*810),'body','wing');
- BODYs(bx(60,40,60,-80,300,s*610),'chassis','wing');
+ BODYs(archGeo(XF,520,s*815),'body','wing');
+ BODYs(bx(980,16,520,30,604,s*815),'body','wing');
+ BODYs(bx(40,300,520,-460,455,s*815),'body','wing');
+ BODYs(cylX(98,70,-478).translate(0,500,s*790),'chrome','light');BODYs(cylX(80,12,-518).translate(0,500,s*790),'lamp','light');
+ BODYs(bx(30,50,90,-485,350,s*790),'lampR','light');
+ BODYs(archGeo(XR,560,s*870),'body','wing');
+ BODYs(bx(10,330,460,XR+590,-285,s*905),'tire','wing');                                     // брызговики
+ BODYs(bx(10,330,460,XF+590,-285,s*905),'tire','wing');
 });
-// кабина
-const CB={x0:520,x1:1500,y0:330,y1:1930,w:1000};
-BODYs(bx(980,1600,2000,1010,1130,0),'body','cab');
-BODYs(bx(1040,36,2100,1010,1948,0),'body','cab');                                       // крыша с козырьком
-BODYs(bx(10,900,1720,516,1350,0),'glass','cab');                                         // лобовое
-BODYs(bx(10,700,1000,1504,1380,0),'glass','cab');                                        // заднее
+// кабина: скруглённый профиль, стёкла, двери
+const cs=new THREE.Shape();cs.moveTo(520,330);cs.lineTo(520,840);cs.lineTo(606,1900);cs.quadraticCurveTo(612,1930,650,1930);cs.lineTo(1450,1930);cs.quadraticCurveTo(1500,1930,1500,1880);cs.lineTo(1500,330);cs.closePath();
+BODYs(extrudeZ(cs,2000,42),'body','cab');
+BODYs(bx(90,22,1900,596,1946,0),'body','cab');                                           // козырёк
+BODYs(bx(8,1000,1700,0,0,0).rotateZ(-.086).translate(560,1360,0),'glass','cab');          // лобовое
+[-870,0,870].forEach(z=>BODYs(bx(16,1010,52,0,0,z).rotateZ(-.086).translate(562,1360,0),'body','cab'));
+BODYs(bx(8,640,1000,1504,1420,0),'glass','cab');                                         // заднее
+const swS=new THREE.Shape();swS.moveTo(640,1010);swS.lineTo(1340,1010);swS.lineTo(1340,1800);swS.lineTo(700,1800);swS.lineTo(640,1500);swS.closePath();
 [-1,1].forEach(s=>{
- BODYs(bx(740,800,10,1010,1380,s*1004),'glass','cab');                                   // боковые
- BODYs(bx(10,720,12,1010,1010,s*1006),'chassis','cab');                                  // стык двери
- BODYs(bx(740,10,12,1010,975,s*1006),'chassis','cab');
- BODYs(bx(40,16,24,1260,860,s*1012),'chrome','cab');                                     // ручка
- BODYs(bx(640,26,80,1010,300,s*1030),'chassis','cab');                                   // подножка
- BODYs(bx(16,200,16,560,1380,s*1070),'chassis','cab');BODYs(bx(16,260,90,560,1480,s*1110),'chassis','cab'); // зеркало
+ BODYs(new THREE.ExtrudeGeometry(swS,{depth:8,bevelEnabled:false}).translate(0,0,s>0?1000:-1008),'glass','cab');
+ BODYs(bx(8,1400,10,640,1100,s*1003),'chassis','cab');BODYs(bx(8,1400,10,1340,1100,s*1003),'chassis','cab');
+ BODYs(bx(700,8,10,990,400,s*1003),'chassis','cab');BODYs(bx(700,8,10,990,1010,s*1003),'chassis','cab');
+ BODYs(bx(60,16,26,1290,900,s*1012),'chrome','cab');                                      // ручка двери
+ BODYs(bx(900,24,150,990,300,s*1075),'chassis','cab');                                    // подножка
+ BODYs(bx(14,320,14,585,1350,s*1070),'chassis','cab');BODYs(bx(20,330,16,585,1500,s*1150),'chrome','cab');   // зеркало
+ BODYs(bx(8,14,480,553,890,s*270),'chassis','cab');                                       // дворники
 });
-// салон: руль, сиденья
 {
  const t=new THREE.TorusGeometry(190,16,10,32);t.rotateY(PI/2);t.rotateZ(.5);t.translate(700,1150,330);BODYs(t,'chassis','cab');
  [330,-330].forEach(z=>{BODYs(bx(500,160,420,1180,580,z),'chassis','cab');BODYs(bx(60,520,420,1400,830,z),'chassis','cab')});
 }
-// платформа (деревянная, три откидных борта)
+// платформа: настил, борта, окантовка, стойки
 {
  const x0=1560,x1=5330,L2=x1-x0,cxm=(x0+x1)/2;
  BODYs(bx(L2,40,2326,cxm,630,0),'wood','platform');
  for(let k=0;k<8;k++)BODYs(bx(L2,6,8,cxm,652,-1100+k*314),'chassis','platform');
- [-1,1].forEach(s=>{BODYs(bx(L2,575,40,cxm,940,s*1143),'wood','platform');for(let k=1;k<11;k++)BODYs(bx(12,575,8,x0+k*L2/11,940,s*1165),'chassis','platform')});
+ [-1,1].forEach(s=>{
+  BODYs(bx(L2,575,40,cxm,940,s*1143),'wood','platform');
+  BODYs(bx(L2+40,34,70,cxm,1240,s*1143),'chassis','platform');
+  for(let k=1;k<11;k++)BODYs(bx(12,575,8,x0+k*L2/11,940,s*1165),'chassis','platform');
+  [x0,x1].forEach(x=>BODYs(bx(60,640,70,x,930,s*1143),'chassis','platform'));
+ });
  BODYs(bx(40,575,2326,x1,940,0),'wood','platform');BODYs(bx(40,575,2326,x0,940,0),'wood','platform');
+ BODYs(bx(34,34,2400,x1+10,1240,0),'chassis','platform');
  [-1,1].forEach(s=>BODYs(bx(L2,60,80,cxm,570,s*600),'chassis','platform'));
  BODYs(bx(50,50,40,x1+20,540,-600),'lampR','light');BODYs(bx(50,50,40,x1+20,540,600),'lampR','light');
+ [-1,1].forEach(s=>BODYs(cyZ(18,50,x1+30,760,s*1100),'chrome','platform'));
 }
-
+// тени и небо
+renderer.shadowMap.enabled=true;renderer.shadowMap.type=THREE.PCFSoftShadowMap;
+renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.toneMappingExposure=1.05;
+dl.castShadow=true;dl.shadow.mapSize.set(2048,2048);dl.shadow.bias=-0.0004;
+Object.assign(dl.shadow.camera,{left:-4200,right:4200,top:4200,bottom:-4200,near:500,far:14000});dl.shadow.camera.updateProjectionMatrix();
+dl.position.set(2300,5200,3600);dl.target.position.set(2200,0,0);scene.add(dl.target);
+meshes.forEach(m=>{const l=m.userData.layer;if(l==='body'||l==='chassis'||l==='wheels'){m.castShadow=true}});
+road.receiveShadow=true;
 
 // --- анимация машины: колёса, карданный вал, дорога, капот, руль ---
 const layerBox={};
@@ -736,7 +776,7 @@ function setMode(m){
  const sl=$('shellop');sl.value=tr?90:22;state.shellOp=sl.value/100;
  if(!tr){state.bodyOp=1;$('bodyop').value=100;hoodT=0;if(hoodBtn)hoodBtn.classList.remove('on')}
  $('spd').value=tr?55:25;
- camera.far=tr?40000:6000;camera.updateProjectionMatrix();
+ camera.far=tr?60000:6000;scene.background=new THREE.Color(tr?0xa9cde8:0x0d1117);scene.fog=tr?new THREE.Fog(0xcfe3f0,12000,52000):null;camera.updateProjectionMatrix();
  const v=VIEWS[m].iso;flyTo(v[0],v[1]);
  Object.keys(modeBtn).forEach(k=>modeBtn[k].classList.toggle('on',k===m));
  applyVisual();
@@ -755,7 +795,40 @@ tool('Разрез',b=>setCut(b.classList.contains('on')),true);
 tool('Изолировать',b=>{state.isolate=b.classList.contains('on');applyVisual()},true);
 tool('Автовращение',b=>{controls.autoRotate=b.classList.contains('on')},true);
 tool('Сбросить выбор',()=>select(null));
-[['Газораспределительный механизм','https://disk.yandex.ru/i/LEKn0IZ0rZ3Oag'],['Привод агрегатов','https://disk.yandex.ru/i/KcLPlrlSU5AfxA'],['Кривошипно-шатунный механизм','https://disk.yandex.ru/i/M5kB85W-eVWEGw']].forEach(([t,u])=>{const a=document.createElement('a');a.className='chip';a.textContent=t;a.href=u;a.target='_blank';a.rel='noopener noreferrer';a.style.textDecoration='none';a.style.color='inherit';$('tools').appendChild(a)});
+{
+ const LINKS=[['Газораспределительный механизм','https://disk.yandex.ru/i/LEKn0IZ0rZ3Oag'],['Привод агрегатов','https://disk.yandex.ru/i/KcLPlrlSU5AfxA'],['Кривошипно-шатунный механизм','https://disk.yandex.ru/i/M5kB85W-eVWEGw']];
+ const bk=document.createElement('button');
+ bk.title='Материалы';bk.setAttribute('aria-label','Материалы');
+ bk.style.cssText='position:absolute;right:8px;top:8px;z-index:7;padding:5px 9px;display:flex;align-items:center;gap:6px';
+ bk.innerHTML='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"/><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"/></svg>';
+ const bp=document.createElement('div');
+ bp.style.cssText='display:none;position:absolute;right:8px;top:48px;z-index:7;background:#151b23;border:1px solid #34414f;border-radius:8px;padding:8px;min-width:250px;flex-direction:column;gap:6px;box-shadow:0 6px 20px #0008';
+ bp.innerHTML='<div class="small" style="margin:0 2px 2px">Материалы</div>';
+ LINKS.forEach(([t,u])=>{const a=document.createElement('a');a.className='chip';a.textContent=t;a.href=u;a.target='_blank';a.rel='noopener noreferrer';a.style.cssText='text-decoration:none;color:inherit;display:block';bp.appendChild(a)});
+ const VIDEOS=[['Видео','yjHyz2Lb1zQ']];
+ const vm=document.createElement('div');
+ vm.style.cssText='display:none;position:absolute;inset:0;z-index:20;background:#000c;align-items:center;justify-content:center;padding:48px 16px 16px';
+ vm.innerHTML='<div style="position:relative;width:min(960px,100%);aspect-ratio:16/9;background:#000"><iframe style="width:100%;height:100%;border:0" allowfullscreen allow="accelerometer;autoplay;encrypted-media;picture-in-picture;fullscreen" referrerpolicy="strict-origin-when-cross-origin"></iframe><button style="position:absolute;right:0;top:-40px">✕ Закрыть</button></div>';
+ const fr=vm.querySelector('iframe'),closeV=()=>{vm.style.display='none';fr.src='about:blank'};
+ vm.querySelector('button').onclick=closeV;vm.onclick=e=>{if(e.target===vm)closeV()};
+ const vk=document.createElement('button');vk.title='Видеоуроки';vk.setAttribute('aria-label','Видеоуроки');
+ vk.style.cssText='position:absolute;right:62px;top:8px;z-index:7;padding:5px 10px;display:flex;align-items:center;gap:6px';
+ vk.innerHTML='<svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M10 9.5v5l4.5-2.5z" fill="currentColor"/></svg><span>Видеоуроки</span>';
+ const vp=document.createElement('div');
+ vp.style.cssText='display:none;position:absolute;right:8px;top:48px;z-index:7;background:#151b23;border:1px solid #34414f;border-radius:8px;padding:8px;min-width:250px;flex-direction:column;gap:6px;box-shadow:0 6px 20px #0008';
+ vp.innerHTML='<div class="small" style="margin:0 2px 2px">Видеоуроки</div>';
+ VIDEOS.forEach(([t,id])=>{const b=document.createElement('button');b.textContent='▶ '+t;b.style.textAlign='left';
+  b.onclick=()=>{hideAll();fr.src='https://www.youtube-nocookie.com/embed/'+id+'?rel=0';vm.style.display='flex'};vp.appendChild(b)});
+ $('view').appendChild(vm);
+ const hideAll=()=>{bp.style.display='none';vp.style.display='none';bk.classList.remove('on');vk.classList.remove('on')};
+ const show=v=>{hideAll();if(v){bp.style.display='flex';bk.classList.add('on')}};
+ const showV=v=>{hideAll();if(v){vp.style.display='flex';vk.classList.add('on')}};
+ bk.onclick=e=>{e.stopPropagation();show(bp.style.display==='none')};
+ vk.onclick=e=>{e.stopPropagation();showV(vp.style.display==='none')};
+ bp.onclick=e=>e.stopPropagation();vp.onclick=e=>e.stopPropagation();
+ document.addEventListener('click',hideAll);
+ $('view').appendChild(bk);$('view').appendChild(bp);$('view').appendChild(vk);$('view').appendChild(vp);
+}
 $('shellop').parentElement.insertAdjacentHTML('afterend',
  '<p class="small">Прозрачность кузова: <input id="bodyop" type="range" min="0" max="100" value="100"></p>'+
  '<p class="small">Руль: <input id="steer" type="range" min="-35" max="35" value="0"></p>');
